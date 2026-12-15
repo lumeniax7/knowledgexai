@@ -10,6 +10,9 @@ class ExtractError(Exception):
     """Fichier corrompu, protégé, trop gros ou non pris en charge (message lisible pour le journal)."""
 
 def ocr(img):
+    import shutil
+    if not shutil.which("tesseract"):
+        raise ExtractError("OCR indisponible : Tesseract n'est pas installé sur le serveur (ajoutez tesseract-ocr au Dockerfile)")
     import pytesseract
     lang = os.getenv("OCR_LANG", "fra+eng")
     try:
@@ -22,7 +25,7 @@ def _pdf(data):
     r = PdfReader(io.BytesIO(data))
     if r.is_encrypted and not r.decrypt(""):
         raise ExtractError("PDF protégé par mot de passe")
-    pdfium, out = None, []
+    pdfium, out, ocr_missing = None, [], None
     for n, p in enumerate(r.pages, 1):
         t = (p.extract_text() or "").strip()
         if len(t) < 20:  # page scannée -> OCR
@@ -31,12 +34,16 @@ def _pdf(data):
                 pdfium = pdfium or pypdfium2.PdfDocument(data)
                 t = ocr(pdfium[n - 1].render(scale=2).to_pil()).strip()
                 ref = f"page {n} (OCR)"
+            except ExtractError as e:  # OCR absent : on garde les pages texte, mais on le saura si rien n'est lisible
+                ocr_missing, t, ref = e, "", ""
             except Exception:
                 t, ref = "", ""
         else:
             ref = f"page {n}"
         if t:
             out.append((t, ref))
+    if not out and ocr_missing:
+        raise ocr_missing  # PDF scanné + OCR indisponible : erreur explicite, pas un faux « sans texte »
     return out
 
 def _docx(data):

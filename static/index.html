@@ -23,7 +23,8 @@ button{font:inherit;border:0;border-radius:12px;padding:0 18px;background:var(--
 .seg button{background:none;color:var(--mute);padding:6px 14px;border-radius:0;font-weight:500}
 .seg button.on{background:var(--acc);color:var(--accink)}
 .ghost{background:none;color:var(--acc);padding:6px 4px;font-weight:600}
-.muted{color:var(--mute);font-size:.88rem}.err{color:#c0392b}
+.muted{color:var(--mute);font-size:.88rem}.err{color:#c0392b}.warn{color:#b9770e}.ok{color:#1e8449}
+.diag{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:8px 0;font-size:.9rem;white-space:pre-wrap}
 .answer{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:12px;padding:16px;white-space:pre-wrap;margin:14px 0}
 .src{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0}
 .src a{color:var(--acc);font-weight:600;word-break:break-word;text-decoration:none}
@@ -37,8 +38,9 @@ h2{font-size:.95rem;margin:22px 2px 4px;color:var(--mute);font-weight:600}
   <form id="f"><input id="q" placeholder="Recette contre les maux de tête, formule Excel…" autocomplete="off" autofocus><button>Chercher</button></form>
   <div class="row">
     <div class="seg"><button type="button" id="m-ask" class="on">Réponse IA</button><button type="button" id="m-find">Fichiers</button></div>
-    <span><span class="muted" id="st"></span> <button type="button" class="ghost" id="sync">Synchroniser</button></span>
+    <span><span class="muted" id="st"></span> <button type="button" class="ghost" id="sync">Synchroniser</button> <button type="button" class="ghost" id="diag">Diagnostic</button></span>
   </div>
+  <div id="sync-msg"></div>
   <div id="out"><p class="muted">Pose une question : la réponse vient uniquement de tes fichiers Drive.</p></div>
 </main>
 <script>
@@ -61,10 +63,24 @@ $("#f").onsubmit=async e=>{
   }catch(err){$("#out").innerHTML=`<p class="err">${esc(err.message)}</p>`}
 };
 for(const m of["ask","find"])$("#m-"+m).onclick=()=>{mode=m;$("#m-ask").classList.toggle("on",m=="ask");$("#m-find").classList.toggle("on",m=="find")};
+const lvl={error:"err",warn:"warn",ok:"ok"};
 async function status(){try{const s=await api("/api/status");
-  $("#st").textContent=s.running?`Indexation ${s.n}/${s.total}…`:`${s.files} fichiers indexés`;
-  $("#sync").disabled=s.running;if(s.running)setTimeout(status,2000)}catch(e){}}
-$("#sync").onclick=async()=>{await api("/api/sync",{method:"POST"});status()};
+  $("#st").textContent=s.running?`Indexation ${s.n}/${s.total}…`:`${s.files} fichiers indexés · ${s.chunks} passages`;
+  $("#sync").disabled=s.running;
+  const det=[];
+  if(s.running&&s.msg)det.push(s.msg);
+  else{if(s.msg)det.push(s.msg);else if(s.hint)det.push(s.hint);
+    if(s.empty)det.push(`${s.empty} fichier(s) sans texte exploitable`);
+    if(s.failed)det.push(`${s.failed} en erreur : `+s.failures.slice(0,5).map(f=>`${f.path} [${f.stage}] ${f.message}`).join(" ; "));
+    if(s.last_sync)det.push("Dernière synchronisation : "+s.last_sync);
+    if(!s.msg&&s.last_error)det.push("Dernière erreur : "+s.last_error)}
+  $("#sync-msg").innerHTML=det.length?`<p class="diag ${lvl[s.level]||"muted"}">${det.map(esc).join("\n")}</p>`:"";
+  if(s.running)setTimeout(status,2000)}catch(e){$("#st").textContent="Statut indisponible";$("#sync-msg").innerHTML=`<p class="diag err">${esc(e.message)}</p>`}}
+$("#sync").onclick=async()=>{try{await api("/api/sync",{method:"POST"})}catch(e){}status()};
+$("#diag").onclick=async()=>{$("#out").innerHTML='<p class="muted">Diagnostic en cours…</p>';
+  try{const d=await api("/api/diagnostic");
+    $("#out").innerHTML="<h2>Diagnostic</h2>"+d.steps.map(x=>`<div class="diag ${x.ok?"ok":x.optional?"warn":"err"}">${x.ok?"✔":x.optional?"⚠":"✘"} ${esc(x.name)} — ${esc(String(x.detail))}</div>`).join("")}
+  catch(e){$("#out").innerHTML=`<p class="err">${esc(e.message)}</p>`}};
 status();if("serviceWorker"in navigator)navigator.serviceWorker.register("/sw.js");
 </script>
 </body>
