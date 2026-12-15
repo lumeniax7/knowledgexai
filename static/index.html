@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ma bibliothèque</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg">
+<meta name="theme-color" content="#0e7c86">
+<style>
+:root{--bg:#f3f6f7;--card:#fff;--ink:#13222b;--mute:#5b6b75;--line:#d9e1e5;--acc:#0e7c86;--accink:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a1f;--card:#17262d;--ink:#e6eef1;--mute:#93a5ae;--line:#2a3b44;--acc:#3fb6c1;--accink:#08262b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:max(20px,env(safe-area-inset-top)) 16px 80px}
+h1{font-size:1.35rem;margin:8px 0 18px;letter-spacing:-.01em}
+form{display:flex;gap:8px}
+input{flex:1;min-width:0;font:inherit;padding:14px 16px;border:1.5px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink)}
+input:focus,button:focus-visible{outline:3px solid var(--acc);outline-offset:1px}
+button{font:inherit;border:0;border-radius:12px;padding:0 18px;background:var(--acc);color:var(--accink);font-weight:600;cursor:pointer}
+.row{display:flex;justify-content:space-between;align-items:center;margin:12px 2px;gap:8px;flex-wrap:wrap}
+.seg{display:flex;border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{background:none;color:var(--mute);padding:6px 14px;border-radius:0;font-weight:500}
+.seg button.on{background:var(--acc);color:var(--accink)}
+.ghost{background:none;color:var(--acc);padding:6px 4px;font-weight:600}
+.muted{color:var(--mute);font-size:.88rem}.err{color:#c0392b}
+.answer{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:12px;padding:16px;white-space:pre-wrap;margin:14px 0}
+.src{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0}
+.src a{color:var(--acc);font-weight:600;word-break:break-word;text-decoration:none}
+.src p{margin:6px 0 0;color:var(--mute);font-size:.9rem;white-space:pre-wrap}
+h2{font-size:.95rem;margin:22px 2px 4px;color:var(--mute);font-weight:600}
+</style>
+</head>
+<body>
+<main>
+  <h1>Ma bibliothèque</h1>
+  <form id="f"><input id="q" placeholder="Recette contre les maux de tête, formule Excel…" autocomplete="off" autofocus><button>Chercher</button></form>
+  <div class="row">
+    <div class="seg"><button type="button" id="m-ask" class="on">Réponse IA</button><button type="button" id="m-find">Fichiers</button></div>
+    <span><span class="muted" id="st"></span> <button type="button" class="ghost" id="sync">Synchroniser</button></span>
+  </div>
+  <div id="out"><p class="muted">Pose une question : la réponse vient uniquement de tes fichiers Drive.</p></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);let mode="ask";
+const esc=s=>s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+async function api(p,o={}){
+  const r=await fetch(p,{...o,headers:{"Content-Type":"application/json","X-Token":localStorage.tok||""}});
+  if(r.status==401){const t=prompt("Mot de passe");if(t===null)throw new Error("Connexion annulée");localStorage.tok=t;return api(p,o)}
+  if(!r.ok)throw new Error((await r.json()).detail||r.statusText);return r.json();
+}
+const srcs=(l,full)=>l.map(h=>`<div class="src"><a href="${h.url||'#'}" target="_blank" rel="noopener">${esc(h.file)}</a>${h.ref?` <span class="muted">· ${esc(h.ref)}</span>`:''}<p>${esc(h.text.replace(/^Fichier : .*\n/,'').slice(0,full?700:220))}…</p></div>`).join("");
+$("#f").onsubmit=async e=>{
+  e.preventDefault();const q=$("#q").value.trim();if(!q)return;
+  $("#out").innerHTML='<p class="muted">Recherche en cours…</p>';
+  try{
+    if(mode=="ask"){const d=await api("/api/ask",{method:"POST",body:JSON.stringify({q})});
+      $("#out").innerHTML=`<div class="answer">${esc(d.answer)}</div>`+(d.sources.length?"<h2>Sources</h2>"+srcs(d.sources):"")}
+    else{const d=await api("/api/search?q="+encodeURIComponent(q));
+      $("#out").innerHTML=d.hits.length?srcs(d.hits,true):'<p class="muted">Aucun résultat.</p>'}
+  }catch(err){$("#out").innerHTML=`<p class="err">${esc(err.message)}</p>`}
+};
+for(const m of["ask","find"])$("#m-"+m).onclick=()=>{mode=m;$("#m-ask").classList.toggle("on",m=="ask");$("#m-find").classList.toggle("on",m=="find")};
+async function status(){try{const s=await api("/api/status");
+  $("#st").textContent=s.running?`Indexation ${s.n}/${s.total}…`:`${s.files} fichiers indexés`;
+  $("#sync").disabled=s.running;if(s.running)setTimeout(status,2000)}catch(e){}}
+$("#sync").onclick=async()=>{await api("/api/sync",{method:"POST"});status()};
+status();if("serviceWorker"in navigator)navigator.serviceWorker.register("/sw.js");
+</script>
+</body>
+</html>
