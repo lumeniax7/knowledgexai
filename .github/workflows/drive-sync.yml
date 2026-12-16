@@ -27,21 +27,49 @@ jobs:
             echo "Repository secret APP_PASSWORD is missing" >&2
             exit 1
           fi
-          trigger=$(curl --fail-with-body --silent --show-error --max-time 180 \
-            -X POST "$APP_URL/api/sync" -H "X-Token: $APP_PASSWORD")
+
+          request_with_retry() {
+            method="$1"
+            endpoint="$2"
+            attempt=1
+            while [ "$attempt" -le 8 ]; do
+              code=$(curl --silent --show-error --max-time 45 -o /tmp/response.json -w '%{http_code}' \
+                -X "$method" "$APP_URL$endpoint" -H "X-Token: $APP_PASSWORD" || true)
+              if [ "$code" = "200" ]; then
+                cat /tmp/response.json
+                return 0
+              fi
+              case "$code" in
+                502|503|504|000)
+                  echo "Render returned HTTP $code; retry $attempt/8 after 15 seconds." >&2
+                  sleep 15
+                  attempt=$((attempt + 1))
+                  ;;
+                *)
+                  echo "Render API returned HTTP $code for $endpoint." >&2
+                  head -c 500 /tmp/response.json >&2 || true
+                  return 1
+                  ;;
+              esac
+            done
+            echo "Render remained unavailable after transient-error retries." >&2
+            return 1
+          }
+
+          request_with_retry POST /api/sync >/tmp/sync-trigger.json
           echo "Sync endpoint accepted the request."
           elapsed=0
           while [ "$elapsed" -lt 1200 ]; do
-            status=$(curl --fail-with-body --silent --show-error --max-time 90 \
-              "$APP_URL/api/status" -H "X-Token: $APP_PASSWORD")
-            running=$(python -c 'import json,sys; print(str(json.load(sys.stdin).get("running", False)).lower())' <<< "$status")
+            request_with_retry GET /api/status >/tmp/sync-status.json
+            running=$(python -c 'import json; print(str(json.load(open("/tmp/sync-status.json")).get("running", False)).lower())')
             if [ "$running" != "true" ]; then
-              level=$(python -c 'import json,sys; print(json.load(sys.stdin).get("level", "unknown"))' <<< "$status")
+              level=$(python -c 'import json; print(json.load(open("/tmp/sync-status.json")).get("level", "unknown"))')
               echo "Sync finished with status: $level"
-              if [ "$level" = "error" ]; then
-                python -c 'import json,sys; s=json.load(sys.stdin); print(s.get("msg", "Sync failed"), file=sys.stderr)' <<< "$status"
+              if [ "$level" != "ok" ] && [ "$level" != "warn" ]; then
+                python -c 'import json,sys; s=json.load(open("/tmp/sync-status.json")); print(s.get("msg", "Sync did not finish successfully"), file=sys.stderr)' || true
                 exit 1
               fi
+              python -c 'import json; s=json.load(open("/tmp/sync-status.json")); print("Files indexed:", s.get("indexed", 0), "chunks:", s.get("chunks", 0), "failed:", s.get("failed", 0))'
               exit 0
             fi
             sleep 15
