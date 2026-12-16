@@ -1,8 +1,6 @@
 name: Google Drive synchronization
 
 on:
-  schedule:
-    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 permissions:
