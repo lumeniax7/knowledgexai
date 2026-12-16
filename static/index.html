@@ -47,9 +47,23 @@ h2{font-size:.95rem;margin:22px 2px 4px;color:var(--mute);font-weight:600}
 const $=s=>document.querySelector(s);let mode="ask";
 const esc=s=>s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 async function api(p,o={}){
-  const r=await fetch(p,{...o,headers:{"Content-Type":"application/json","X-Token":localStorage.tok||""}});
+  let r;
+  try{r=await fetch(p,{...o,headers:{...(o.headers||{}),"Content-Type":"application/json","X-Token":localStorage.tok||""}})}
+  catch(e){throw new Error("Erreur réseau : impossible de joindre le serveur.")}
+  let raw="", data=null;
+  try{raw=await r.text()}catch(e){throw new Error("Impossible de lire la réponse du serveur.")}
+  if(raw.trim()){
+    try{data=JSON.parse(raw)}catch(e){data=null}
+  }
   if(r.status==401){const t=prompt("Mot de passe");if(t===null)throw new Error("Connexion annulée");localStorage.tok=t;return api(p,o)}
-  if(!r.ok)throw new Error((await r.json()).detail||r.statusText);return r.json();
+  if(!r.ok){
+    const detail=data&&typeof data==="object"?(data.detail||data.message||data.error):null;
+    const plain=raw.trim()&&!/^\s*</.test(raw)?raw.trim().slice(0,300):"";
+    throw new Error(String(detail||plain||`${r.status} ${r.statusText||"Erreur HTTP"}`))
+  }
+  if(!raw.trim())return {};
+  if(data!==null)return data;
+  throw new Error("Réponse serveur invalide (contenu non JSON). Vérifiez les journaux du serveur.");
 }
 const srcs=(l,full)=>l.map(h=>`<div class="src"><a href="${h.url||'#'}" target="_blank" rel="noopener">${esc(h.file)}</a>${h.ref?` <span class="muted">· ${esc(h.ref)}</span>`:''}<p>${esc(h.text.replace(/^Fichier : .*\n/,'').slice(0,full?700:220))}…</p></div>`).join("");
 $("#f").onsubmit=async e=>{

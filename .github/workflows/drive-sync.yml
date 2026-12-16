@@ -1,0 +1,51 @@
+name: Google Drive synchronization
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knowledgexai-drive-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Trigger incremental sync and wait for completion
+        env:
+          APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
+          APP_URL: https://knowledgexai.onrender.com
+        run: |
+          set -euo pipefail
+          if [ -z "$APP_PASSWORD" ]; then
+            echo "Repository secret APP_PASSWORD is missing" >&2
+            exit 1
+          fi
+          trigger=$(curl --fail-with-body --silent --show-error --max-time 180 \
+            -X POST "$APP_URL/api/sync" -H "X-Token: $APP_PASSWORD")
+          echo "Sync endpoint accepted the request."
+          elapsed=0
+          while [ "$elapsed" -lt 1200 ]; do
+            status=$(curl --fail-with-body --silent --show-error --max-time 90 \
+              "$APP_URL/api/status" -H "X-Token: $APP_PASSWORD")
+            running=$(python -c 'import json,sys; print(str(json.load(sys.stdin).get("running", False)).lower())' <<< "$status")
+            if [ "$running" != "true" ]; then
+              level=$(python -c 'import json,sys; print(json.load(sys.stdin).get("level", "unknown"))' <<< "$status")
+              echo "Sync finished with status: $level"
+              if [ "$level" = "error" ]; then
+                python -c 'import json,sys; s=json.load(sys.stdin); print(s.get("msg", "Sync failed"), file=sys.stderr)' <<< "$status"
+                exit 1
+              fi
+              exit 0
+            fi
+            sleep 15
+            elapsed=$((elapsed + 15))
+          done
+          echo "Timed out waiting for the Render sync process." >&2
+          exit 1

@@ -155,6 +155,23 @@ def test_liste_vide_inattendue_ne_purge_pas(env):
     r = run()
     assert index.stats()["indexed"] == 1 and r["level"] == "warn"
 
+def test_echec_retraitement_conserve_ancienne_version(env):
+    env.files = [F("1", "a.txt", "t1")]; env.texts = {"1": b"ancienne version encore valide"}
+    run()
+    env.files = [F("1", "a.txt", "t2")]; env.texts = {"1": DriveError("download", "échec simulé")}
+    r = run()
+    assert r["failed"] == 1 and index.stats()["indexed"] == 1
+    assert index.search("ancienne version")[0]["file"] == "a.txt"
+
+def test_detecte_version_meme_si_mtime_identique(env):
+    f = F("1", "a.txt", "t1"); f.update(version="1", size="10", md5Checksum="abc")
+    env.files = [f]; env.texts = {"1": b"contenu ancien"}; run()
+    newer = dict(f, version="2", md5Checksum="def")
+    env.files = [newer]; env.texts["1"] = b"contenu nouveau"
+    r = run()
+    assert r["downloaded"] == 1 and r["indexed"] == 1
+    assert index.search("nouveau")[0]["file"] == "a.txt"
+
 # --- OCR indisponible : erreur explicite, pas un faux « vide » -----------------
 def test_ocr_indisponible_explicite(monkeypatch):
     from PIL import Image

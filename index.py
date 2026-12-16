@@ -11,8 +11,9 @@ def db():
     os.makedirs(os.path.dirname(DB), exist_ok=True)
     c = sqlite3.connect(DB, check_same_thread=False)
     cols = [r[1] for r in c.execute("PRAGMA table_info(chunks)")]
-    if cols and "ref" not in cols:  # ancien schéma : l'index est reconstructible
-        c.executescript("DROP TABLE chunks; DROP TABLE fts; DROP TABLE files;")
+    if cols and "ref" not in cols:
+        # Migration non destructive : garder les chunks, le FTS et les fichiers déjà indexés.
+        c.execute("ALTER TABLE chunks ADD COLUMN ref TEXT")
     c.executescript("""
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, path TEXT, mtime TEXT, url TEXT);
@@ -20,6 +21,7 @@ def db():
     CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, tokenize='unicode61 remove_diacritics 2');
     CREATE TABLE IF NOT EXISTS failures(file_id TEXT PRIMARY KEY, path TEXT, stage TEXT, error TEXT, at TEXT);
     CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+    CREATE TABLE IF NOT EXISTS file_meta(id TEXT PRIMARY KEY, size TEXT, version TEXT, checksum TEXT, mime TEXT);
     """)
     return c
 
@@ -74,11 +76,12 @@ def _drop(c, fid):
     c.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM chunks WHERE file_id=?)", (fid,))
     c.execute("DELETE FROM chunks WHERE file_id=?", (fid,))
     c.execute("DELETE FROM files WHERE id=?", (fid,))
+    c.execute("DELETE FROM file_meta WHERE id=?", (fid,))
     c.execute("DELETE FROM failures WHERE file_id=?", (fid,))
 
 def _fail(c, r, f, stage, msg):
-    """Enregistre l'échec (visible dans l'interface) ; le fichier sera retenté à la prochaine synchro."""
-    _drop(c, f["id"])
+    """Enregistre l'échec sans retirer l'ancienne version indexée ; réessaiera au prochain passage."""
+    c.execute("DELETE FROM failures WHERE file_id=?", (f["id"],))
     c.execute("INSERT INTO failures VALUES(?,?,?,?,?)", (f["id"], f["path"], stage, msg, time.strftime("%Y-%m-%d %H:%M:%S")))
     c.commit()
     r["failed"] += 1
@@ -122,7 +125,9 @@ def sync(progress=lambda *a: None, report=None):
         ls = {}
         files = list_files(svc, os.environ["DRIVE_FOLDER_ID"].strip(), ls)
         r.update(detected=len(files), unsupported=ls["unsupported"], unsupported_ext=ls["unsupported_ext"])
-        known = dict(c.execute("SELECT id, mtime FROM files"))
+        known = {row[0]: row[1:] for row in c.execute("SELECT id,mtime,path,url FROM files")}
+        details = {row[0]: row[1:] for row in c.execute(
+            "SELECT id,size,version,checksum,mime FROM file_meta")}
         gone = (set(known) | {x[0] for x in c.execute("SELECT file_id FROM failures")}) - {f["id"] for f in files}
         if gone and not files:
             # liste vide alors que l'index contient des fichiers : on ne purge pas sur un listage douteux
@@ -131,7 +136,18 @@ def sync(progress=lambda *a: None, report=None):
             for fid in gone:
                 _drop(c, fid)
             r["deleted"] = len(gone)
-        todo = [f for f in files if known.get(f["id"]) != f["modifiedTime"]]
+        def signature(f):
+            return (str(f.get("size", "")), str(f.get("version", "")),
+                    str(f.get("md5Checksum", "")), str(f.get("mimeType", "")))
+        def changed(f):
+            fid = f["id"]
+            if (fid not in known or known[fid][0] != f.get("modifiedTime")
+                    or known[fid][1] != f.get("path")
+                    or known[fid][2] != f.get("webViewLink", "")):
+                return True
+            # Ancien index sans ces métadonnées : conserver sa compatibilité sur modifiedTime.
+            return fid in details and tuple(details[fid]) != signature(f)
+        todo = [f for f in files if changed(f)]
         r.update(todo=len(todo), unchanged=len(files) - len(todo))
         if todo:
             r["stage"] = "chargement du modèle d'embeddings"
@@ -159,6 +175,7 @@ def sync(progress=lambda *a: None, report=None):
                 _fail(c, r, f, "extraction", _safe(e)); continue
             try:
                 parts = build_parts(segs, f["path"])
+                c.execute("SAVEPOINT replace_file")
                 _drop(c, f["id"])
                 if parts:
                     for (ref, t), e in zip(parts, embed([t for _, t in parts])):
@@ -167,10 +184,18 @@ def sync(progress=lambda *a: None, report=None):
                     r["indexed"] += 1; r["chunks"] += len(parts)
                 else:
                     r["empty"] += 1  # téléchargé et lu, mais aucun texte : jamais compté comme « indexé »
-                c.execute("INSERT INTO files VALUES(?,?,?,?)", (f["id"], f["path"], f["modifiedTime"], f.get("webViewLink", "")))
+                c.execute("INSERT INTO files(id,path,mtime,url) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,mtime=excluded.mtime,url=excluded.url",
+                          (f["id"], f["path"], f["modifiedTime"], f.get("webViewLink", "")))
+                c.execute("INSERT OR REPLACE INTO file_meta(id,size,version,checksum,mime) VALUES(?,?,?,?,?)",
+                          (f["id"], *signature(f)))
+                c.execute("RELEASE SAVEPOINT replace_file")
                 c.commit()
             except Exception as e:
-                c.rollback()
+                try:
+                    c.execute("ROLLBACK TO SAVEPOINT replace_file")
+                    c.execute("RELEASE SAVEPOINT replace_file")
+                except sqlite3.Error:
+                    c.rollback()
                 _fail(c, r, f, "indexation", _safe(e))
         c.commit()
         _cache = None

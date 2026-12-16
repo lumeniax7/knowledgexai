@@ -123,7 +123,7 @@ def list_files(svc, root, stats=None):
             while True:
                 r = svc.files().list(
                     q=f"'{fid}' in parents and trashed=false", pageSize=1000, pageToken=tok,
-                    fields="nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink)",
+                    fields="nextPageToken,files(id,name,mimeType,modifiedTime,version,size,md5Checksum,webViewLink)",
                     supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
                 for f in r["files"]:
                     if f["mimeType"] == FOLDER:

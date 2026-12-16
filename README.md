@@ -42,6 +42,15 @@ fichiers est éphémère : l'index est perdu à chaque redéploiement ou redéma
 re-synchroniser. Un disque persistant Render (payant) règle cela : montez-le et réglez `DB_PATH=/chemin/du/disque/index.db`.
 Alternative gratuite : `AUTO_SYNC=1` (ré-indexe au démarrage si l'index est vide), à n'utiliser que si la mémoire le permet.
 
+**Synchronisation planifiée** : `.github/workflows/drive-sync.yml` déclenche une synchronisation incrémentale toutes les
+15 minutes (et peut être lancée manuellement depuis GitHub Actions). Dans les paramètres du dépôt GitHub, créez le secret
+`APP_PASSWORD` avec la même valeur que la variable Render `APP_PASSWORD`. Le workflow appelle Render et attend la fin de la
+synchronisation ; il ne contient ni clé Google ni mot de passe en clair. Le balayage Drive est récursif à chaque passage,
+mais les fichiers inchangés ne sont ni téléchargés ni ré-extraits. Les tâches cron GitHub peuvent être retardées ou ignorées
+lors de forte charge ; Render Free peut aussi être endormi et requérir un démarrage à froid. Cette architecture ne garantit
+donc pas une exécution exacte à la minute, ni la fin d'un traitement dépassant le délai maximal du workflow. Le déclenchement
+externe ne rend pas le stockage SQLite éphémère persistant.
+
 **Mémoire** : `sentence-transformers` + PyTorch + le modèle multilingue consomment beaucoup de RAM. Sur 512 Mo, le processus
 peut être tué (OOM) pendant la première synchronisation : consultez les *Metrics*/journaux Render.
 
